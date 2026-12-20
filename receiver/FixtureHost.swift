@@ -11,6 +11,10 @@ private var hideApplicationFocus = false
 }
 
 final class FixtureTextView: NSTextView {
+    var ignoreSelectionRequest = false
+    override func setAccessibilitySelectedTextRange(_ range: NSRange) {
+        if !ignoreSelectionRequest { super.setAccessibilitySelectedTextRange(range) }
+    }
     override func isAccessibilityFocused() -> Bool { window?.firstResponder === self }
     override func setAccessibilityFocused(_ focused: Bool) {
         if hideApplicationFocus && focused {
@@ -24,7 +28,7 @@ final class FixtureTextView: NSTextView {
 
 final class FixtureDelegate: NSObject, NSApplicationDelegate {
     var window: NSWindow!
-    var editor: NSTextView!
+    var editor: FixtureTextView!
     var stack: NSStackView!
     var otherWindow: NSWindow?
     var otherEditor: NSTextView?
@@ -32,6 +36,7 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
     var extraComposer: NSStackView?
     var configuration: [String: String] = [:]
     var pasteCount = 0
+    var selectionsAtPaste: [[Int]] = []
     var attachmentCount = 0
     var timer: Timer?
     var started = Date()
@@ -95,7 +100,10 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
 
     @objc func pasteImage(_ sender: Any?) {
         pasteCount += 1
+        let selection = editor.selectedRange()
+        selectionsAtPaste.append([selection.location, selection.length])
         let mode = configuration["mode"] ?? "standard"
+        if mode == "move-caret" { editor.setSelectedRange(NSRange(location: 1, length: 0)) }
         let runID = configuration["runID"]
         if mode == "activation-required" && !NSApp.isActive { writeReport(); return }
         if mode == "draft-change" { editor.string += "changed by fixture" }
@@ -161,6 +169,7 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
            next["pasteboard"]?.hasPrefix("com.example.CodexScreenshotReceiver.Test.") == true {
             configuration = next
             pasteCount = 0; attachmentCount = 0; maxHeartbeatGapMS = 0; started = now
+            selectionsAtPaste.removeAll()
             for view in stack.arrangedSubviews.dropFirst(3) { stack.removeArrangedSubview(view); view.removeFromSuperview() }
             otherWindow?.close(); otherWindow = nil; otherEditor = nil
             extraComposer?.removeFromSuperview(); extraComposer = nil
@@ -170,7 +179,10 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
             editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
             let mode = configuration["mode"] ?? "standard"
             hideApplicationFocus = mode == "background-focus" || mode == "background-focus-change"
-            if mode == "selected-text" || mode == "unfocused-selected" { editor.setSelectedRange(NSRange(location: 0, length: 5)) }
+            editor.ignoreSelectionRequest = mode == "selection-refused"
+            if ["selected-text", "unfocused-selected", "batch-selected", "selection-refused", "move-caret", "reselect"].contains(mode) {
+                editor.setSelectedRange(NSRange(location: 2, length: 5))
+            }
             if mode.hasPrefix("unfocused") || mode.hasPrefix("background-focus") || mode == "ambiguous" { window.makeFirstResponder(searchField) }
             if mode.hasPrefix("two-window-") {
                 showOtherWindow(makeKey: false)
@@ -194,11 +206,16 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
            board.types?.contains(.fileURL) == true {
             showOtherWindow(makeKey: true)
         }
+        if configuration["mode"] == "reselect", board.types?.contains(.fileURL) == true {
+            editor.setSelectedRange(NSRange(location: 4, length: 3))
+        }
         writeReport()
     }
 
     func writeReport() {
         let report: [String: Any] = ["mode": configuration["mode"] ?? "standard", "pasteCount": pasteCount,
+                                   "selectionsAtPaste": selectionsAtPaste,
+                                   "selection": [editor.selectedRange().location, editor.selectedRange().length],
                                    "attachments": attachmentCount, "draftUnchanged": editor.string == "Existing fixture draft\nsecond line 🧗",
                                    "heartbeatSeconds": Date().timeIntervalSince(started),
                                    "runID": configuration["runID"] ?? "initial",

@@ -126,14 +126,31 @@ func axLabel(_ element: AXUIElement) -> String {
     }
     return ""
 }
-func axSelectionState(_ editor: AXUIElement) -> (empty: Bool, readable: Bool, length: Int?) {
+private struct EditorSelection {
+    let range: NSRange?
+    let length: Int?
+    var empty: Bool { length == 0 }
+    var readable: Bool { length != nil }
+}
+
+private func axSelectionState(_ editor: AXUIElement) -> EditorSelection {
     if let value = axValue(editor, kAXSelectedTextRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID() {
         let rangeValue = value as! AXValue
         var range = CFRange()
-        if AXValueGetType(rangeValue) == .cfRange && AXValueGetValue(rangeValue, .cfRange, &range) { return (range.length == 0, true, range.length) }
+        if AXValueGetType(rangeValue) == .cfRange && AXValueGetValue(rangeValue, .cfRange, &range) {
+            guard range.location >= 0, range.location != NSNotFound, range.length >= 0 else {
+                return EditorSelection(range: nil, length: nil)
+            }
+            return EditorSelection(range: NSRange(location: range.location, length: range.length), length: range.length)
+        }
     }
-    if let text = axString(editor, kAXSelectedTextAttribute) { return (text.isEmpty, true, text.utf16.count) }
-    return (false, false, nil)
+    return EditorSelection(range: nil, length: axString(editor, kAXSelectedTextAttribute)?.utf16.count)
+}
+
+private func setSelectionRange(_ selection: NSRange, in editor: AXUIElement) -> Bool {
+    var range = CFRange(location: selection.location, length: selection.length)
+    guard let value = AXValueCreate(.cfRange, &range) else { return false }
+    return AXUIElementSetAttributeValue(editor, kAXSelectedTextRangeAttribute as CFString, value) == .success
 }
 func axSelectionEmpty(_ editor: AXUIElement) -> Bool { axSelectionState(editor).empty }
 
@@ -315,6 +332,7 @@ final class MacDeliveryAdapter: DeliveryAdapter {
     private var pasteItem: AXUIElement?
     private var lease: ClipboardLease?
     private var lastSnapshot: ComposerSnapshot?
+    private var savedSelection: (range: NSRange, caret: NSRange, draft: Data)?
     // Explicit, user-run probe only: never stages a clipboard or invokes Paste.
     var focusDiagnostic = false
     var diagnosticActivates = false
@@ -386,8 +404,20 @@ final class MacDeliveryAdapter: DeliveryAdapter {
         guard let text = axString(candidate, kAXValueAttribute) else { throw DeliveryRefusal(reason: "draft_unreadable") }
         let draft = try captureComposerDraft(candidate, text: text)
         let attachments = try attachmentCounts(scope)
-        guard axSelectionEmpty(candidate) else { throw DeliveryRefusal(reason: "selection_not_empty") }
-        func invariants(detailed: Bool = false) -> (unchanged: Bool, window: ActivationWindowIdentity, contentUnchanged: Bool, details: [String: String]) {
+        let initialSelection = axSelectionState(candidate)
+        let highlighted = initialSelection.empty ? nil : initialSelection.range
+        if !initialSelection.empty {
+            guard let highlighted, highlighted.location <= text.utf16.count,
+                  highlighted.length <= text.utf16.count - highlighted.location,
+                  Range(highlighted, in: text) != nil else {
+                throw DeliveryRefusal(reason: "selection_range_unreadable", diagnostics: [
+                    "selectionReadable": String(initialSelection.readable),
+                    "selectionLength": initialSelection.length.map(String.init) ?? "unavailable"
+                ])
+            }
+            guard !focusDiagnostic else { throw DeliveryRefusal(reason: "selection_not_empty") }
+        }
+        func invariants(detailed: Bool = false, expectedCaret: NSRange? = nil) -> (unchanged: Bool, window: ActivationWindowIdentity, contentUnchanged: Bool, details: [String: String]) {
             let focusedWindowRead = axElementWithStatus(app, kAXFocusedWindowAttribute)
             let mainWindowRead = axElementWithStatus(app, kAXMainWindowAttribute)
             let focusedWindow = focusedWindowRead.element
@@ -418,7 +448,8 @@ final class MacDeliveryAdapter: DeliveryAdapter {
             details["acquisitionElapsedMS"] = String(Int((now - acquisitionStarted) * 1000))
             details.merge(activationDetails) { _, new in new }
             if detailed, let after { details.merge(draftAXMetadata(candidate, text: after)) { _, new in new } }
-            let contentUnchanged = titleSame && draftSame && attachmentsSame && selectionEmpty
+            let selectionMatches = (expectedCaret ?? highlighted).map { selection.range == $0 } ?? selectionEmpty
+            let contentUnchanged = titleSame && draftSame && attachmentsSame && selectionMatches
             return (windowSame && contentUnchanged, windowIdentity, contentUnchanged, details)
         }
         if focusDiagnostic {
@@ -588,6 +619,26 @@ final class MacDeliveryAdapter: DeliveryAdapter {
             guard now < deadline else { throw DeliveryRefusal(reason: "composer_focus_not_confirmed") }
             wait(0.02)
         }
+        // Only the initial stable selection may be collapsed. Never type, replace
+        // text, or clear a later selection in response to a failed pre-Paste check.
+        if let highlighted {
+            let caret = NSRange(location: NSMaxRange(highlighted), length: 0)
+            guard !cancelled, sameWindow(), composerHasFocus(candidate, app: app),
+                  axSelectionState(candidate).range == highlighted,
+                  setSelectionRange(caret, in: candidate) else {
+                throw DeliveryRefusal(reason: "selection_collapse_failed")
+            }
+            // Chromium may acknowledge the request before exposing the new range.
+            let cutoff = now + 0.25
+            while axSelectionState(candidate).range == highlighted && now < cutoff && !cancelled {
+                wait(0.02)
+            }
+            guard !cancelled, composerHasFocus(candidate, app: app),
+                  invariants(expectedCaret: caret).unchanged else {
+                throw DeliveryRefusal(reason: "selection_collapse_unconfirmed")
+            }
+            savedSelection = (highlighted, caret, draft)
+        }
         return candidate
     }
 
@@ -665,10 +716,25 @@ final class MacDeliveryAdapter: DeliveryAdapter {
         let draft = try captureComposerDraft(focusedEditor, text: text)
         let changed = lastSnapshot.map { $0.draft != draft } ?? false
         let metadata = changed ? draftAXMetadata(focusedEditor, text: text) : [:]
-        let snapshot = ComposerSnapshot(target: target, draft: draft, selectionEmpty: axSelectionEmpty(focusedEditor), attachments: attachments, metadata: metadata)
+        let selection = axSelectionState(focusedEditor)
+        if let savedSelection {
+            guard draft == savedSelection.draft else { throw DeliveryRefusal(reason: "draft_changed_after_selection") }
+            if selection.range != savedSelection.caret { self.savedSelection = nil }
+        }
+        let snapshot = ComposerSnapshot(target: target, draft: draft, selectionEmpty: selection.empty, attachments: attachments, metadata: metadata)
         lastSnapshot = snapshot
         return snapshot
     }
+    // Called once after the entire delivery, never between files. A new caret,
+    // selection, target or draft takes precedence over restoring the highlight.
+    func restoreSelectionIfUnchanged() {
+        guard let saved = savedSelection, let editor, let expected = lastSnapshot,
+              let current = try? observe(), savedSelection != nil,
+              current.target == expected.target, current.attachments == expected.attachments,
+              current.draft == saved.draft, axSelectionState(editor).range == saved.caret else { return }
+        _ = setSelectionRange(saved.range, in: editor)
+    }
+
     func prepare() throws {
         guard let app, let menuBar = axElement(app, kAXMenuBarAttribute) else { throw DeliveryRefusal(reason: "menu_bar_unavailable") }
         let names: Set<String> = ["paste", "incolla", "coller", "einsetzen", "einfügen", "pegar", "plakken", "colar"]

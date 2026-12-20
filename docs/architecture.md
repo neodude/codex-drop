@@ -18,7 +18,9 @@ The receiver serializes delivery and preserves compact request receipts. Each im
 
 A blocked result means the guard refused delivery. An uncertain result means an attachment may have occurred but could not be verified. A recovered interrupted delivery is not assumed successful. Neither state is automatically replayed. Review the draft before starting another share; new requests remain possible while older results are retained.
 
-Accessibility is an external UI dependency. Codex changes, multiple possible editors, selected draft text, lock/sleep, unexpected focus changes, and unavailable AX windows may stop delivery. Some intermittent AX-window acquisition refusals remain unexplained. Safe refusal is part of the current behavior, not proof of universal compatibility.
+If the draft starts with highlighted text, the helper checks that the selection stays stable through activation and focus. It moves the caret to the end of the selection using Accessibility and verifies the caret, draft and destination before staging a file. An unreadable range or an unconfirmed move stops delivery. A new selection before Paste blocks that paste. After the whole share verifies, the helper tries to restore the original highlight if the same draft, editor, attachments and caret are still in place. A stopped share can leave the highlight cleared.
+
+Accessibility is an external UI dependency. Codex changes, multiple possible editors, lock/sleep, unexpected focus changes, and unavailable AX windows may stop delivery. Some intermittent AX-window acquisition refusals remain unexplained. Safe refusal is part of the current behavior, not proof of universal compatibility.
 
 ## Private runtime storage
 

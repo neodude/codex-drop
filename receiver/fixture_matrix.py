@@ -15,12 +15,14 @@ def main():
     fixture_image = root / ".codex-artifacts/fixture-source.png"
     fixture_image.write_bytes((root / "test-image.png").read_bytes())
     results = []
-    cases = [("two-window-standard", "verified"), ("two-window-activation", "verified"),
+    cases = [("selected-text", "verified"), ("unfocused-selected", "verified"), ("batch-selected", "verified"),
+             ("selection-refused", "blocked"), ("move-caret", "verified"), ("reselect", "blocked"),
+             ("two-window-standard", "verified"), ("two-window-activation", "verified"),
              ("window-before-paste", "blocked"), ("background-focus", "verified"), ("background-focus-change", "uncertain"),
-             ("unfocused", "verified"), ("unfocused-selected", "blocked"), ("ambiguous", "blocked"),
+             ("unfocused", "verified"), ("ambiguous", "blocked"),
              ("standard", "verified"), ("delayed", "verified"), ("no-ack", "uncertain"),
              ("clipboard-change", "uncertain"), ("window-change", "uncertain"),
-             ("draft-change", "uncertain"), ("selected-text", "blocked"),
+             ("draft-change", "uncertain"),
              ("batch-standard", "verified"), ("batch-uncertain", "uncertain"), ("batch-focus-change", "uncertain"),
              ("activation-required", "verified")]
     for mode, expected in cases:
@@ -45,7 +47,7 @@ def main():
         arguments = [str(root / "MacAttachmentReceiver"), "--batch" if batch else "--image", str(input_path),
                      "--result", str(native_report), "--fixture-pasteboard", config["pasteboard"]]
         if mode in ("activation-required", "two-window-activation"): arguments += ["--fixture-activation", "required"]
-        if mode == "window-before-paste": arguments += ["--test-stage-hold", "1"]
+        if mode in ("window-before-paste", "reselect"): arguments += ["--test-stage-hold", "1"]
         process = subprocess.run(arguments,
                                  capture_output=True, text=True, timeout=15)
         if process.returncode:
@@ -53,19 +55,26 @@ def main():
         native = json.loads(native_report.read_text())
         time.sleep(0.2)
         fixture = json.loads(fixture_report.read_text())
-        expected_pastes = 0 if expected == "blocked" else 3 if mode in ("batch-standard", "activation-required") else 2 if mode == "batch-uncertain" else 1
+        full_batch = batch and expected == "verified"
+        expected_pastes = 0 if expected == "blocked" else 3 if full_batch else 2 if mode == "batch-uncertain" else 1
         passed = native["status"] == expected and fixture["pasteCount"] == expected_pastes
         passed = passed and fixture["draftUnchanged"] == (mode != "draft-change")
         passed = passed and fixture["maxHeartbeatGapMS"] < 1500
         passed = passed and (fixture["clipboardIsNewer"] if mode == "clipboard-change" else fixture["clipboardIsOriginal"])
-        expected_attachments = 0 if expected == "blocked" or mode in ("no-ack", "clipboard-change", "window-change") else 3 if mode in ("batch-standard", "activation-required") else 1
+        expected_attachments = 0 if expected == "blocked" or mode in ("no-ack", "clipboard-change", "window-change") else 3 if full_batch else 1
         passed = passed and fixture["attachments"] == expected_attachments
         if batch:
-            passed = passed and native["totalCount"] == 3 and native["verifiedCount"] == (3 if mode in ("batch-standard", "activation-required") else 0 if mode in ("batch-focus-change", "background-focus-change") else 1)
+            passed = passed and native["totalCount"] == 3 and native["verifiedCount"] == (3 if full_batch else 0 if mode in ("batch-focus-change", "background-focus-change") else 1)
             if mode == "batch-uncertain": passed = passed and native["items"][2]["status"] == "not_attempted"
             if mode in ("batch-focus-change", "background-focus-change"):
                 passed = passed and native["items"][1]["status"] == "not_attempted" and not fixture["composerFocused"]
         if mode == "unfocused": passed = passed and fixture["composerFocused"]
+        if mode in ("selected-text", "unfocused-selected", "batch-selected", "move-caret"):
+            passed = passed and fixture["selectionsAtPaste"] == [[7, 0]] * expected_pastes
+            passed = passed and fixture["selection"] == ([1, 0] if mode == "move-caret" else [2, 5])
+        if mode in ("selection-refused", "reselect"):
+            passed = passed and native["pasteAttempted"] is False
+            passed = passed and fixture["selection"] == ([2, 5] if mode == "selection-refused" else [4, 3])
         if mode == "activation-required": passed = passed and fixture["appActive"]
         if mode == "delayed": passed = passed and native["elapsedMS"] >= 3500
         if mode.startswith("two-window-"):

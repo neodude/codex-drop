@@ -111,7 +111,7 @@ To remove the Mac app, finish active delivery, turn off **Open at Login**, quit,
 | Receiver unavailable | Open Codex Drop; check receiver status and **Reveal Receiver Log**. Keep the Mac awake/unlocked and both devices on reachable Wi-Fi. |
 | Discovery fails | Check Local Network permission, guest-network isolation, VPN routes, firewall rules, and TCP 9443. Bonjour uses `_codexshot._tcp`. IPv6-only support is unverified. |
 | Accessibility denied | Grant permission to the current signed app/helper, then inspect the draft before trying a new share. Rebuild/signing changes can invalidate prior approval. |
-| No safe destination | Run Codex and select one intended conversation. Remove selected draft text; multiple possible composers or a changing window/thread can block delivery. |
+| No safe destination | Open the intended conversation and click once in the draft to place the caret. Keep that window and thread steady during delivery. You can leave the draft text in place. |
 | Partial or uncertain result | Inspect the Mac draft and keep verified images. Untried images were not pasted. Do not blindly resend the whole batch. Receipt lookup checks an existing request; it does not retry. |
 | Image rejected | Use at most 10 images, 50 MiB per file and 100 MiB per batch. There is no pixel quota or automatic shrinking. A format that Codex cannot accept is not converted. |
 | Startup/migration error | Stop old Terminal receivers and inspect the log for conflicting stores, paused state, port conflict, permissions, missing Python, or identity trouble. Another receiver is never killed or adopted. |

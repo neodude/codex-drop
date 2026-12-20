@@ -205,6 +205,7 @@ private func originalImage(_ url: URL, sha256: String? = nil) throws -> Original
                     try writeResult(DeliveryResult(status: "uncertain", reason: "paste_intent_recorded", pasteAttempted: true, clipboardRead: false), to: resultURL)
                 }
             }
+            if result.status == "verified" { adapter.restoreSelectionIfUnchanged() }
             for source in sources { source.cancel() }
             try writeResult(result, to: resultURL)
             print(String(decoding: try JSONEncoder().encode(result), as: UTF8.self))
