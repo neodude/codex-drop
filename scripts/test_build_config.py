@@ -121,6 +121,15 @@ class BuildConfigurationTests(unittest.TestCase):
                 self.assertEqual(run.call_args.args[0][0], "/bin/ps")
                 self.assertIn("command=", run.call_args.args[0][-1])
 
+    def test_builder_preserves_python_symlink_across_patch_updates(self):
+        spec = importlib.util.spec_from_file_location("mac_builder", ROOT / "scripts/build-mac-app.py")
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "python-current"
+            target.symlink_to(sys.executable)
+            self.assertEqual(builder.python_executable_path(target), str(target))
+
     def test_all_macho_architectures_must_match_advertised_minimum(self):
         good = "cmd LC_BUILD_VERSION\n platform 1\n minos 26.0\n sdk 26.1\n"
         verify_macos_minimum(good)

@@ -45,6 +45,10 @@ def guard_destination(destination):
     processes = run(['/bin/ps', '-axww', '-o', 'pid=,comm=,command='], capture_output=True, text=True).stdout
     ensure_destination_stopped(destination, processes)
 
+def python_executable_path(executable):
+    # Keep a package manager's stable symlink; a patch update may remove its target.
+    return str(Path(executable).absolute())
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -92,7 +96,7 @@ def main():
         info['CFBundleIdentifier'] = config.mac_bundle_id
         info['LSMinimumSystemVersion'] = MACOS_MINIMUM
         info['CodexDropProjectRoot'] = str(runtime_root)
-        info['CodexDropPythonExecutable'] = str(Path(sys.executable).resolve())
+        info['CodexDropPythonExecutable'] = python_executable_path(sys.executable)
         info['CodexDropIconSHA256'] = hashlib.sha256(icon.read_bytes()).hexdigest()
         (contents / 'Info.plist').write_bytes(plistlib.dumps(info))
         inputs = ['macos/ReceiverController.swift', 'macos/AppPresentation.swift', 'macos/CodexDropApp.swift', 'macos/StatusWindowView.swift', 'macos/Info.plist',
