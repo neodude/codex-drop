@@ -162,6 +162,20 @@ enum MacSessionLockState {
     }
 }
 
+enum ComposerFocus {
+    case confirmed, pending, changed
+
+    // Chromium can complete the handoff between AX reads. Decide both success
+    // and diversion from the same responder, even when the first read is nil.
+    static func sample(editor: CFTypeRef, previous: CFTypeRef?, focused: @autoclosure () -> CFTypeRef?,
+                       documentFocused: @autoclosure () -> Bool = false) -> Self {
+        guard let current = focused() else { return documentFocused() ? .confirmed : .pending }
+        if CFEqual(current, editor) { return .confirmed }
+        if let previous, CFEqual(current, previous) { return .pending }
+        return .changed
+    }
+}
+
 // AX focused/main-window values can be absent while application activation is
 // asynchronous. A missing value is distinct from an available different window.
 enum ActivationWindowIdentity { case same, unavailable, changed }

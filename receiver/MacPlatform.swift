@@ -365,13 +365,15 @@ final class MacDeliveryAdapter: DeliveryAdapter {
         return counts
     }
 
+    private func hasDocumentFocus(_ editor: AXUIElement) -> Bool {
+        // Chromium can omit the responder while inactive. Only background
+        // delivery may fall back to document focus for a missing responder.
+        !needsActiveResponder && (axValue(editor, kAXFocusedAttribute) as? Bool) == true
+    }
+
     private func composerHasFocus(_ editor: AXUIElement, app: AXUIElement) -> Bool {
-        // Chromium omits the application-level focused element while inactive.
-        // Its editor still reports document focus through AXFocused.
-        if let focused = axElement(app, kAXFocusedUIElementAttribute) { return CFEqual(focused, editor) }
-        // Native menu Paste also needs the foreground application's responder.
-        if needsActiveResponder { return false }
-        return (axValue(editor, kAXFocusedAttribute) as? Bool) == true
+        ComposerFocus.sample(editor: editor, previous: nil, focused: axElement(app, kAXFocusedUIElementAttribute),
+                             documentFocused: hasDocumentFocus(editor)) == .confirmed
     }
 
     // Acquire only once. Later observations must never pull focus back after the
@@ -556,7 +558,8 @@ final class MacDeliveryAdapter: DeliveryAdapter {
             }
         }
         let focusBeforeRequest = axElement(app, kAXFocusedUIElementAttribute)
-        if !composerHasFocus(candidate, app: app) {
+        if ComposerFocus.sample(editor: candidate, previous: nil, focused: focusBeforeRequest,
+                                documentFocused: hasDocumentFocus(candidate)) != .confirmed {
             guard AXUIElementSetAttributeValue(candidate, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
                 throw DeliveryRefusal(reason: "composer_focus_failed")
             }
@@ -611,9 +614,11 @@ final class MacDeliveryAdapter: DeliveryAdapter {
                 }
                 throw DeliveryRefusal(reason: "composer_changed_during_focus", diagnostics: details)
             }
-            if composerHasFocus(candidate, app: app) { break }
-            let focused = axElement(app, kAXFocusedUIElementAttribute)
-            if let focused, focusBeforeRequest.map({ CFEqual($0, focused) }) != true {
+            let focus = ComposerFocus.sample(editor: candidate, previous: focusBeforeRequest,
+                                             focused: axElement(app, kAXFocusedUIElementAttribute),
+                                             documentFocused: hasDocumentFocus(candidate))
+            if focus == .confirmed { break }
+            if focus == .changed {
                 throw DeliveryRefusal(reason: "target_changed_during_focus")
             }
             guard now < deadline else { throw DeliveryRefusal(reason: "composer_focus_not_confirmed") }

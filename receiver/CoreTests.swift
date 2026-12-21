@@ -158,6 +158,27 @@ final class FakeAdapter: DeliveryAdapter {
             try check(lockedAdapter.pastes == (phase == "after_paste" ? 1 : 0), "screen lock never retries or pastes after a preflight refusal")
             try check(lockedAdapter.restores == (phase == "preflight" ? 0 : 1), "screen lock preserves staged cleanup without preflight clipboard access")
         }
+        // Focus can arrive between any two Accessibility reads.
+        let pane: NSString = "pane", composer: NSString = "composer", other: NSString = "other"
+        var reads = 0
+        func handoff() -> NSString {
+            reads += 1
+            return reads == 1 ? pane : composer
+        }
+        try check(ComposerFocus.sample(editor: composer, previous: pane, focused: handoff()) == .pending && reads == 1,
+                  "one focus read per poll while leaving the original pane")
+        try check(ComposerFocus.sample(editor: composer, previous: pane, focused: handoff()) == .confirmed && reads == 2,
+                  "focus reaching the pinned composer on the next poll succeeds")
+        try check(ComposerFocus.sample(editor: composer, previous: pane, focused: other) == .changed,
+                  "an unrelated focus change still blocks")
+        try check(ComposerFocus.sample(editor: composer, previous: nil, focused: other) == .changed,
+                  "an unknown initial responder never authorizes a different control")
+        try check(ComposerFocus.sample(editor: composer, previous: pane, focused: nil) == .pending,
+                  "missing foreground focus is not confirmation")
+        try check(ComposerFocus.sample(editor: composer, previous: pane, focused: nil, documentFocused: true) == .confirmed,
+                  "document focus can confirm a background editor")
+        try check(ComposerFocus.sample(editor: composer, previous: pane, focused: other, documentFocused: true) == .changed,
+                  "document focus cannot override another responder")
         // Reproduce activation readiness without UI or clipboard access. In each
         // sample the native adapter still reads the original pinned editor/window.
         var activationTime: TimeInterval = 0
